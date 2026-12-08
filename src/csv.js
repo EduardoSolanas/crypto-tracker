@@ -1,3 +1,5 @@
+import { resolveTransactionPricing } from './utils/transactionPricing';
+
 const parseCSVLine = (text, delimiter = ',') => {
     const result = [];
     let cell = '';
@@ -109,6 +111,20 @@ function parsePositiveFiniteNumber(raw) {
     return Number.isFinite(value) && value > 0 ? value : null;
 }
 
+function parseNumericCell(raw) {
+    const text = String(raw ?? '').trim();
+    if (!text) return NaN;
+
+    // Accept common spreadsheet values such as "€1,234.50" while still
+    // rejecting missing or non-numeric cells.
+    const normalized = text
+        .replace(/[,\s]/g, '')
+        .replace(/^[^\d+\-.]*/, '')
+        .replace(/[^\d.]*$/, '');
+    const value = Number(normalized);
+    return Number.isFinite(value) ? value : NaN;
+}
+
 const SKIP_REASONS = {
     EMPTY: 'empty_row',
     MISSING_REQUIRED: 'missing_required_fields',
@@ -167,23 +183,29 @@ export function parseDeltaCsvWithReport(csvText) {
 
     const headers = parseCSVLine(lines[headerIndex].toLowerCase(), delimiter);
     const getIdx = (t) => headers.findIndex((h) => h.includes(t));
+    const findIdx = (...names) => {
+        for (const name of names) {
+            const index = headers.findIndex((h) => h === name || h.includes(name));
+            if (index >= 0) return index;
+        }
+        return -1;
+    };
 
-    // More flexible column matching
+    // More flexible column matching. Some exports provide a unit price
+    // instead of a quote total, so accept both representations.
     const idx = {
-        baseAmount: getIdx('base amount') >= 0 ? getIdx('base amount') : getIdx('amount'),
-        currency: headers.findIndex((h) => 
-            h.includes('base currency') || 
-            h.includes('base currency (name)') || 
+        baseAmount: headers.findIndex((h) => h.includes('base amount') || h === 'amount'),
+        currency: headers.findIndex((h) =>
+            h.includes('base currency') ||
+            h.includes('base currency (name)') ||
             h.includes('currency (name)') ||
             (h.includes('currency') && !h.includes('quote') && !h.includes('fee'))
         ),
         way: getIdx('way') >= 0 ? getIdx('way') : getIdx('type'),
         date: getIdx('date'),
-        quoteAmount: getIdx('quote amount'),
-        quoteCurrency: headers.findIndex((h) => 
-            h.includes('quote currency') || 
-            h.includes('quote currency (name)')
-        ),
+        quoteAmount: findIdx('quote amount', 'total paid', 'amount paid', 'total cost', 'cost incl', 'total'),
+        unitPrice: findIdx('price per coin', 'unit price', 'price'),
+        quoteCurrency: findIdx('quote currency', 'quote currency (name)'),
     };
     
     // Validate required fields
@@ -240,7 +262,8 @@ export function parseDeltaCsvWithReport(csvText) {
             continue;
         }
 
-        const quoteAmt = parseFloat(cols[idx.quoteAmount]);
+        const quoteAmt = idx.quoteAmount >= 0 ? parseNumericCell(cols[idx.quoteAmount]) : NaN;
+        const unitPrice = idx.unitPrice >= 0 ? parseNumericCell(cols[idx.unitPrice]) : NaN;
         const quoteCur = extractSymbol(cols[idx.quoteCurrency] || '') || null;
 
         const dateISO = parseDateToUtcIso(dateRaw);
@@ -250,12 +273,18 @@ export function parseDeltaCsvWithReport(csvText) {
             continue;
         }
 
+        const pricing = resolveTransactionPricing({
+            amount,
+            quoteAmount: quoteAmt,
+            unitPrice,
+        });
+
         txns.push({
             dateISO,
             way,
             symbol,
             amount,
-            quoteAmount: Number.isNaN(quoteAmt) ? 0 : quoteAmt,
+            quoteAmount: pricing.quoteAmount,
             quoteCurrency: quoteCur,
         });
         report.imported += 1;

@@ -1,4 +1,5 @@
 import { computeHoldingsFromTxns } from './csv';
+import { resolveTransactionPricing } from './utils/transactionPricing';
 
 const debugLog = (...args) => {
     if (globalThis.__DEV__) {
@@ -13,6 +14,15 @@ const mem = {
     holdings: {},
     transactions: [],
 };
+
+function normalizeStoredTransaction(row) {
+    if (!row) return row;
+    const pricing = resolveTransactionPricing(row);
+    return {
+        ...row,
+        quote_amount: pricing.quoteAmount,
+    };
+}
 
 /* ---------------- INIT ---------------- */
 
@@ -61,15 +71,18 @@ export async function insertTransactions(txns) {
 
     let nextId = mem.transactions.reduce((max, t) => Math.max(max, Number(t.id || 0)), 0) + 1;
 
-    const toAdd = txns.map((t) => ({
-        id: nextId++,
-        date_iso: t.dateISO,
-        way: t.way,
-        symbol: t.symbol,
-        amount: t.amount,
-        quote_amount: t.quoteAmount ?? 0,
-        quote_currency: t.quoteCurrency ?? null,
-    }));
+    const toAdd = txns.map((t) => {
+        const pricing = resolveTransactionPricing(t);
+        return {
+            id: nextId++,
+            date_iso: t.dateISO,
+            way: t.way,
+            symbol: t.symbol,
+            amount: t.amount,
+            quote_amount: pricing.quoteAmount,
+            quote_currency: t.quoteCurrency ?? null,
+        };
+    });
     mem.transactions = [...mem.transactions, ...toAdd];
     await syncAllHoldingsFromTransactions();
     await clearCache();
@@ -82,10 +95,12 @@ export async function deleteTransaction(id) {
 }
 
 export async function getTransactionById(id) {
-    return mem.transactions.find((t) => Number(t.id) === Number(id)) || null;
+    const row = mem.transactions.find((t) => Number(t.id) === Number(id)) || null;
+    return normalizeStoredTransaction(row);
 }
 
 export async function updateTransaction(id, t) {
+    const pricing = resolveTransactionPricing(t);
     mem.transactions = mem.transactions.map((row) => {
         if (Number(row.id) !== Number(id)) return row;
         return {
@@ -94,7 +109,7 @@ export async function updateTransaction(id, t) {
             way: t.way,
             symbol: t.symbol,
             amount: t.amount,
-            quote_amount: t.quoteAmount ?? 0,
+            quote_amount: pricing.quoteAmount,
             quote_currency: t.quoteCurrency ?? null,
         };
     });
@@ -107,11 +122,14 @@ export async function listTransactionsBySymbol(symbol) {
         .filter((t) => t.symbol === symbol)
         .sort((a, b) =>
             a.date_iso < b.date_iso ? 1 : -1
-        );
+        )
+        .map(normalizeStoredTransaction);
 }
 
 export async function getAllTransactions() {
-    return [...mem.transactions].sort((a, b) => (a.date_iso < b.date_iso ? -1 : 1));
+    return [...mem.transactions]
+        .sort((a, b) => (a.date_iso < b.date_iso ? -1 : 1))
+        .map(normalizeStoredTransaction);
 }
 
 /* ---------------- HOLDINGS ---------------- */
@@ -146,15 +164,18 @@ export async function syncAllHoldingsFromTransactions() {
 
 export async function replaceAllTransactions(txns) {
     debugLog('[DB][web] replaceAllTransactions:', txns.length);
-    const nextTransactions = txns.map((t, index) => ({
-        id: index + 1,
-        date_iso: t.dateISO,
-        way: t.way,
-        symbol: t.symbol,
-        amount: t.amount,
-        quote_amount: t.quoteAmount ?? 0,
-        quote_currency: t.quoteCurrency ?? null,
-    }));
+    const nextTransactions = txns.map((t, index) => {
+        const pricing = resolveTransactionPricing(t);
+        return {
+            id: index + 1,
+            date_iso: t.dateISO,
+            way: t.way,
+            symbol: t.symbol,
+            amount: t.amount,
+            quote_amount: pricing.quoteAmount,
+            quote_currency: t.quoteCurrency ?? null,
+        };
+    });
     const nextHoldings = computeHoldingsFromTxns(nextTransactions.map((t) => ({
         symbol: t.symbol,
         amount: Number(t.amount || 0),

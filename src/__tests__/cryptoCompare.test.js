@@ -1,4 +1,4 @@
-import { fetchPortfolioPrices } from '../cryptoCompare';
+import { clearCandleCache, fetchFxRates, fetchHistoricalFxRates, fetchPortfolioPrices } from '../cryptoCompare';
 
 function jsonResponse(body, ok = true) {
     return {
@@ -180,6 +180,99 @@ describe('fetchPortfolioPrices pricing cascade', () => {
         expect(result[0].symbol).toBe('PLU');
         expect(result[0].price).toBe(0.12);
         expect(result[0].value).toBe(12);
+    });
+});
+
+describe('fetchFxRates quote currency conversion', () => {
+    beforeEach(() => {
+        global.fetch = jest.fn();
+    });
+
+    afterEach(() => {
+        jest.clearAllMocks();
+    });
+
+    it('uses direct quote currency rates when available', async () => {
+        global.fetch.mockResolvedValueOnce(jsonResponse({
+            USD: { EUR: 0.9 },
+            USDC: { EUR: 0.91 },
+        }));
+
+        await expect(fetchFxRates(['USD', 'USDC', 'EUR'], 'EUR')).resolves.toEqual({
+            EUR: 1,
+            USD: 0.9,
+            USDC: 0.91,
+        });
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('falls back to the USD peg for stablecoins when their direct pair is missing', async () => {
+        global.fetch
+            .mockResolvedValueOnce(jsonResponse({}))
+            .mockResolvedValueOnce(jsonResponse({ USD: { EUR: 0.9 } }));
+
+        await expect(fetchFxRates(['USDC'], 'EUR')).resolves.toEqual({ USDC: 0.9 });
+        expect(global.fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it('derives crypto quote rates through USD when the direct pair is missing', async () => {
+        global.fetch
+            .mockResolvedValueOnce(jsonResponse({}))
+            .mockResolvedValueOnce(jsonResponse({ BTC: { USD: 60000 } }))
+            .mockResolvedValueOnce(jsonResponse({ USD: { EUR: 0.9 } }));
+
+        await expect(fetchFxRates(['BTC'], 'EUR')).resolves.toEqual({ BTC: 54000 });
+    });
+});
+
+describe('fetchHistoricalFxRates', () => {
+    beforeEach(() => {
+        global.fetch = jest.fn();
+        clearCandleCache();
+    });
+
+    afterEach(() => {
+        jest.clearAllMocks();
+        clearCandleCache();
+    });
+
+    it('uses the USD daily rate at the transaction date for stablecoin quotes', async () => {
+        global.fetch.mockResolvedValueOnce(jsonResponse({
+            Data: {
+                Data: [
+                    { time: 1704067200, close: 0.92 },
+                    { time: 1704153600, close: 0.93 },
+                ],
+            },
+        }));
+
+        const rates = await fetchHistoricalFxRates([
+            {
+                id: 7,
+                date_iso: '2024-01-01T12:00:00.000Z',
+                quote_currency: 'USDC',
+            },
+        ], 'EUR');
+
+        expect(rates).toEqual({ 7: 0.92 });
+    });
+
+    it('does not assign a rate when the transaction predates available history', async () => {
+        global.fetch.mockResolvedValueOnce(jsonResponse({
+            Data: {
+                Data: [{ time: 1704153600, close: 0.93 }],
+            },
+        }));
+
+        const rates = await fetchHistoricalFxRates([
+            {
+                id: 8,
+                date_iso: '2024-01-01T12:00:00.000Z',
+                quote_currency: 'USD',
+            },
+        ], 'EUR');
+
+        expect(rates).toEqual({});
     });
 });
 

@@ -287,4 +287,27 @@ describe('CSV Parser - Delta CSV Import', () => {
         // Fully sold out coins are not in active holdings
         expect(holdings.NEXO).toBeUndefined();
     });
+
+    it('calculates quote amount when an import provides amount and unit price', () => {
+        const csv = `Date,Way,Base amount,Base currency (name),Price,Quote currency
+2024-04-29T16:12:09.000Z,BUY,0.6426,BTC (Bitcoin),62244.32,USDC`;
+
+        const { txns } = parseDeltaCsvWithReport(csv);
+
+        expect(txns).toHaveLength(1);
+        expect(txns[0].amount).toBe(0.6426);
+        expect(txns[0].quoteAmount).toBeCloseTo(39998.200032, 6);
+        expect(txns[0].quoteCurrency).toBe('USDC');
+    });
+
+    it('keeps the total paid when an import provides amount and total but no unit price', () => {
+        const csv = `Date,Way,Base amount,Base currency (name),Total paid,Quote currency
+2024-04-29T16:12:09.000Z,BUY,0.6426,BTC (Bitcoin),40000,USDC`;
+
+        const { txns } = parseDeltaCsvWithReport(csv);
+
+        expect(txns).toHaveLength(1);
+        expect(txns[0].quoteAmount).toBe(40000);
+        expect(txns[0].quoteCurrency).toBe('USDC');
+    });
 });

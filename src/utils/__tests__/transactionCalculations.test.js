@@ -63,6 +63,29 @@ describe('transactionCalculations', () => {
         expect(stats.totalGains).toBe(2000);
     });
 
+    it('uses transaction-date FX rates when provided', () => {
+        const txs = [
+            {
+                id: 1,
+                date_iso: '2024-01-01T00:00:00.000Z',
+                way: 'BUY',
+                amount: 1,
+                quote_amount: 10000,
+                quote_currency: 'USD',
+            },
+        ];
+
+        const stats = computeCoinTransactionStats(txs, 10000, 1, {
+            targetCurrency: 'EUR',
+            fxRates: { USD: 0.95 },
+            fxRatesByTransactionId: { 1: 0.9 },
+        });
+
+        expect(stats.avgBuy).toBe(9000);
+        expect(stats.totalCostBasis).toBe(9000);
+        expect(stats.totalGains).toBe(1000);
+    });
+
     it('normalizes mixed quote currencies into selected currency when fx rates are provided', () => {
         const txs = [
             {

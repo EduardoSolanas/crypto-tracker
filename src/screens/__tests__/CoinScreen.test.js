@@ -1,6 +1,6 @@
 import React from 'react';
 import { fireEvent, render, waitFor } from '@testing-library/react-native';
-import CoinScreen from '../CoinScreen';
+import CoinScreen, { TransactionItem } from '../CoinScreen';
 
 const mockUseLocalSearchParams = jest.fn();
 const mockFetchCandles = jest.fn();
@@ -26,6 +26,7 @@ jest.mock('../../cryptoCompare', () => ({
     ])),
     fetchCandles: (...args) => mockFetchCandles(...args),
     fetchFxRates: jest.fn(async () => ({ EUR: 1, USD: 0.9 })),
+    fetchHistoricalFxRates: jest.fn(async () => ({})),
 }));
 
 jest.mock('../../db', () => ({
@@ -152,5 +153,75 @@ describe('CoinScreen graph ranges', () => {
         await waitFor(() => {
             expect(getByText('0.001234')).toBeTruthy();
         });
+    });
+});
+
+describe('TransactionItem pricing', () => {
+    const colors = {
+        surface: '#111',
+        border: '#333',
+        success: '#22c55e',
+        error: '#ef4444',
+        successBg: '#123',
+        errorBg: '#321',
+        text: '#fff',
+        textSecondary: '#999',
+    };
+
+    const t = (key, fallback, options) => {
+        const translationOptions = typeof fallback === 'object' ? fallback : options;
+        if (key === 'coin.priceLabel') {
+            return `Price (${translationOptions.sym}/${translationOptions.currency})`;
+        }
+        return typeof fallback === 'string' ? fallback : key;
+    };
+
+    const transaction = {
+        id: 1,
+        date_iso: '2024-04-29T16:12:09.000Z',
+        way: 'BUY',
+        amount: 0.5,
+        quote_amount: 30000,
+        quote_currency: 'USDC',
+    };
+
+    it('converts the saved total and derived unit price when FX is available', () => {
+        const { getByText } = render(
+            <TransactionItem
+                transaction={transaction}
+                sym="BTC"
+                currency="EUR"
+                coinPrice={50000}
+                onShowOptions={jest.fn()}
+                colors={colors}
+                fxRates={{ USDC: 0.9 }}
+                historicalFxRate={0.8}
+                t={t}
+            />
+        );
+
+        expect(getByText(/48,000/)).toBeTruthy();
+        expect(getByText(/24,000/)).toBeTruthy();
+        expect(getByText(/4\.17%/)).toBeTruthy();
+    });
+
+    it('keeps the original quote currency instead of showing zero when FX is unavailable', () => {
+        const { getByText } = render(
+            <TransactionItem
+                transaction={transaction}
+                sym="BTC"
+                currency="EUR"
+                coinPrice={50000}
+                onShowOptions={jest.fn()}
+                colors={colors}
+                fxRates={{}}
+                t={t}
+            />
+        );
+
+        expect(getByText('Price (BTC/USDC)')).toBeTruthy();
+        expect(getByText(/60,000/)).toBeTruthy();
+        expect(getByText(/30,000/)).toBeTruthy();
+        expect(getByText('—')).toBeTruthy();
     });
 });

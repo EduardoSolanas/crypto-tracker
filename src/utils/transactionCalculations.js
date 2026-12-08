@@ -1,3 +1,5 @@
+import { resolveTransactionPricing } from './transactionPricing';
+
 const BUY_WAYS = new Set(['BUY', 'DEPOSIT', 'RECEIVE']);
 const SELL_WAYS = new Set(['SELL', 'WITHDRAW', 'SEND']);
 const EPSILON = 1e-8;
@@ -10,7 +12,7 @@ export function sortTransactionsAsc(transactions) {
     });
 }
 
-function normalizeQuoteAmount(quoteAmount, quoteCurrency, targetCurrency, fxRates) {
+function normalizeQuoteAmount(quoteAmount, quoteCurrency, targetCurrency, fxRates, rateOverride) {
     const amount = Number(quoteAmount || 0);
     if (amount <= 0) return 0;
 
@@ -20,7 +22,7 @@ function normalizeQuoteAmount(quoteAmount, quoteCurrency, targetCurrency, fxRate
         return amount;
     }
 
-    const rate = Number(fxRates?.[from]);
+    const rate = Number(rateOverride ?? fxRates?.[from]);
     if (!Number.isFinite(rate) || rate <= 0) {
         return 0;
     }
@@ -33,7 +35,7 @@ export function computeCoinTransactionStats(
     currentQty = 0,
     options = {}
 ) {
-    const { targetCurrency = null, fxRates = {} } = options;
+    const { targetCurrency = null, fxRates = {}, fxRatesByTransactionId = {} } = options;
     const txs = sortTransactionsAsc(transactions);
     let buyTotalCost = 0;
     let buyTotalQty = 0;
@@ -45,14 +47,16 @@ export function computeCoinTransactionStats(
 
     for (const t of txs) {
         const way = String(t.way || '').toUpperCase();
-        const amount = Number(t.amount || 0);
-        const rawQuoteAmount = Number(t.quote_amount ?? t.quoteAmount ?? 0);
+        const pricing = resolveTransactionPricing(t);
+        const amount = pricing.amount;
+        const rawQuoteAmount = pricing.quoteAmount;
         const quoteCurrency = t.quote_currency ?? t.quoteCurrency ?? null;
         const quoteAmount = normalizeQuoteAmount(
             rawQuoteAmount,
             quoteCurrency,
             targetCurrency,
-            fxRates
+            fxRates,
+            fxRatesByTransactionId?.[t.id]
         );
 
         if (amount <= 0) continue;

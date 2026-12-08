@@ -52,6 +52,17 @@ async function fetchUsdToTargetRate(targetCurrency) {
         const fxRate = asNumber(fxJson?.rates?.[target]);
         if (fxRate > 0) return fxRate;
     } catch (_e) {
+        // Try the USDT market pair below.
+    }
+
+    try {
+        const res = await fetch(`https://api.binance.com/api/v3/ticker/price?symbol=${target}USDT`);
+        if (res.ok) {
+            const json = await res.json();
+            const usdtToTarget = asNumber(json?.price);
+            if (usdtToTarget > 0) return 1 / usdtToTarget;
+        }
+    } catch (_e) {
         // No FX rate available.
     }
 
@@ -312,6 +323,8 @@ export async function fetchPortfolioPrices(holdingsMap, currency) {
     }
 }
 
+const USD_STABLECOINS = new Set(['USDC', 'USDT', 'DAI', 'BUSD', 'TUSD', 'USDP']);
+
 export async function fetchFxRates(fromCurrencies, toCurrency) {
     const uniqueFrom = [...new Set((fromCurrencies || []).map((c) => String(c || '').toUpperCase()).filter(Boolean))];
     const target = String(toCurrency || '').toUpperCase();
@@ -324,7 +337,7 @@ export async function fetchFxRates(fromCurrencies, toCurrency) {
         }
     }
 
-    const missing = uniqueFrom.filter((code) => !(code in rateMap));
+    let missing = uniqueFrom.filter((code) => !(code in rateMap));
     if (!missing.length) return rateMap;
 
     try {
@@ -338,14 +351,114 @@ export async function fetchFxRates(fromCurrencies, toCurrency) {
             }
         }
     } catch (_e) {
-        // Fallback using target rate
-        for (const code of missing) {
-            const rate = await fetchUsdToTargetRate(code);
-            if (rate > 0) rateMap[code] = rate;
+        // Keep partial rates and use the fallbacks below.
+    }
+
+    missing = missing.filter((code) => !(code in rateMap));
+    if (!missing.length) return rateMap;
+
+    // Stablecoins are quoted against USD. If their direct pair is unavailable,
+    // use the USD target rate rather than turning a valid cost into zero.
+    const stablecoinMissing = missing.filter((code) => USD_STABLECOINS.has(code));
+    if (stablecoinMissing.length) {
+        const usdToTarget = await fetchUsdToTargetRate(target);
+        if (usdToTarget > 0) {
+            for (const code of stablecoinMissing) {
+                rateMap[code] = usdToTarget;
+            }
         }
     }
 
+    missing = missing.filter((code) => !(code in rateMap));
+    if (!missing.length) return rateMap;
+
+    // For crypto quote currencies (BTC, ETH, etc.), derive code -> target via
+    // code -> USD and USD -> target. This is also useful when the direct
+    // CryptoCompare pair is not available.
+    try {
+        const usdPricesUrl = `https://min-api.cryptocompare.com/data/pricemulti?fsyms=${missing.join(',')}&tsyms=USD`;
+        const usdPricesRes = await fetch(usdPricesUrl);
+        const usdPricesJson = await usdPricesRes.json();
+        const usdToTarget = await fetchUsdToTargetRate(target);
+        if (usdToTarget > 0) {
+            for (const code of missing) {
+                const usdPrice = Number(usdPricesJson?.[code]?.USD);
+                if (Number.isFinite(usdPrice) && usdPrice > 0) {
+                    rateMap[code] = usdPrice * usdToTarget;
+                }
+            }
+        }
+    } catch (_e) {
+        // Keep any rates already resolved.
+    }
+
     return rateMap;
+}
+
+/**
+ * Resolve quote-currency conversion rates at each transaction date.
+ * Returns a map keyed by transaction id so mixed-currency history does not
+ * incorrectly apply today's FX rate to every purchase.
+ */
+export async function fetchHistoricalFxRates(transactions, toCurrency) {
+    const target = String(toCurrency || '').toUpperCase();
+    const ratesById = {};
+    if (!target || !transactions?.length) return ratesById;
+
+    const groups = new Map();
+    for (const transaction of transactions) {
+        const quoteCurrency = String(
+            transaction.quote_currency || transaction.quoteCurrency || ''
+        ).toUpperCase();
+        const timestamp = new Date(
+            transaction.date_iso || transaction.dateISO || 0
+        ).getTime();
+        const id = transaction.id;
+        if (!quoteCurrency || !Number.isFinite(timestamp) || id === undefined || id === null) {
+            continue;
+        }
+
+        if (!groups.has(quoteCurrency)) groups.set(quoteCurrency, []);
+        groups.get(quoteCurrency).push({ id, timestamp });
+    }
+
+    await Promise.all([...groups.entries()].map(async ([quoteCurrency, rows]) => {
+        if (quoteCurrency === target) {
+            for (const row of rows) ratesById[row.id] = 1;
+            return;
+        }
+
+        const source = USD_STABLECOINS.has(quoteCurrency) ? 'USD' : quoteCurrency;
+        if (source === target) {
+            for (const row of rows) ratesById[row.id] = 1;
+            return;
+        }
+
+        try {
+            const earliest = Math.min(...rows.map((row) => row.timestamp));
+            const daysAgo = Math.max(0, Math.ceil((Date.now() - earliest) / 86400000));
+            const limit = Math.min(2000, Math.max(2, daysAgo + 2));
+            const candles = await fetchCandles(source, target, 'day', limit);
+            if (!candles?.length) return;
+
+            const sorted = [...candles]
+                .filter((candle) => Number(candle?.time) > 0 && Number(candle?.close) > 0)
+                .sort((a, b) => a.time - b.time);
+
+            for (const row of rows) {
+                let selected = null;
+                for (const candle of sorted) {
+                    if (candle.time * 1000 <= row.timestamp) selected = candle;
+                    else break;
+                }
+                if (selected) ratesById[row.id] = Number(selected.close);
+            }
+        } catch (_e) {
+            // Caller falls back to current FX rates when historical data is unavailable.
+        }
+    }));
+
+    return ratesById;
 }
 
 // --- HISTORICAL CANDLES ---

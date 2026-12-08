@@ -16,28 +16,37 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import CoinIcon from '../components/CoinIcon';
 import CryptoGraph from '../components/CryptoGraph';
-import { fetchCandles, fetchFxRates, fetchPortfolioPrices } from '../cryptoCompare';
+import { fetchCandles, fetchFxRates, fetchHistoricalFxRates, fetchPortfolioPrices } from '../cryptoCompare';
 import { getHoldingsMap, getMeta, listTransactionsBySymbol } from '../db';
 import { formatMoney, formatNumber, formatQuantity } from '../utils/format';
 import { mapCandlesToPoints } from '../utils/chartContracts';
 import { COIN_CHART_RANGES } from '../utils/coinChartRange';
 import { getMasterTimeframeParams, sliceCandlesForRange } from '../utils/chartDataCache';
 import { computeCoinTransactionStats } from '../utils/transactionCalculations';
+import { resolveTransactionPricing } from '../utils/transactionPricing';
 import { useTheme } from '../utils/theme';
 
-const TransactionItem = React.memo(function TransactionItem({ transaction, sym, currency, coinPrice, onShowOptions, colors, fxRates, t }) {
+export const TransactionItem = React.memo(function TransactionItem({ transaction, sym, currency, coinPrice, onShowOptions, colors, fxRates, historicalFxRate, t }) {
     const isBuy = transaction.way === 'BUY' || transaction.way === 'DEPOSIT' || transaction.way === 'RECEIVE';
     const date = new Date(transaction.date_iso);
     const dateStr = date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
     const timeStr = date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
     const quoteCurrency = String(transaction.quote_currency || transaction.quoteCurrency || currency).toUpperCase();
-    const fxRate = quoteCurrency === currency ? 1 : Number(fxRates?.[quoteCurrency] || 0);
-    const normalizedQuoteAmount = fxRate > 0 ? (transaction.quote_amount || 0) * fxRate : (quoteCurrency === currency ? (transaction.quote_amount || 0) : 0);
+    const pricing = resolveTransactionPricing(transaction);
+    const fxRate = quoteCurrency === currency
+        ? 1
+        : Number(historicalFxRate ?? fxRates?.[quoteCurrency] ?? 0);
+    const canConvertQuote = quoteCurrency === currency || fxRate > 0;
+    const normalizedQuoteAmount = canConvertQuote
+        ? pricing.quoteAmount * (quoteCurrency === currency ? 1 : fxRate)
+        : pricing.quoteAmount;
+    const displayCurrency = canConvertQuote ? currency : quoteCurrency;
 
-    const purchasePrice = transaction.amount > 0 ? normalizedQuoteAmount / transaction.amount : 0;
+    const purchasePrice = pricing.amount > 0 ? normalizedQuoteAmount / pricing.amount : pricing.unitPrice;
     const currentPrice = coinPrice || 0;
-    const deltaPct = purchasePrice > 0 ? ((currentPrice - purchasePrice) / purchasePrice) * 100 : 0;
-    const deltaVal = (currentPrice - purchasePrice) * transaction.amount;
+    const canCalculateReturn = canConvertQuote && purchasePrice > 0;
+    const deltaPct = canCalculateReturn ? ((currentPrice - purchasePrice) / purchasePrice) * 100 : 0;
+    const deltaVal = canCalculateReturn ? (currentPrice - purchasePrice) * pricing.amount : 0;
     const isPositive = deltaVal >= 0;
 
     return (
@@ -60,10 +69,10 @@ const TransactionItem = React.memo(function TransactionItem({ transaction, sym, 
                 <View style={styles.txRow}>
                     <View style={{ flex: 1 }}>
                         <Text style={[styles.txLabel, { color: colors.textSecondary }]}>
-                            {t('coin.priceLabel', { sym, currency })}
+                            {t('coin.priceLabel', { sym, currency: displayCurrency })}
                         </Text>
                         <Text style={[styles.txValue, { color: colors.text }]}>
-                            {formatMoney(purchasePrice, currency)}
+                            {pricing.quoteAmount > 0 ? formatMoney(purchasePrice, displayCurrency) : '—'}
                         </Text>
                     </View>
                     <View style={{ flex: 1, alignItems: 'flex-end' }}>
@@ -71,7 +80,7 @@ const TransactionItem = React.memo(function TransactionItem({ transaction, sym, 
                             {isBuy ? t('coin.amountAdded', 'Amount Added') : t('coin.amountRemoved', 'Amount Removed')}
                         </Text>
                         <Text style={[styles.txValue, { color: colors.text }]}>
-                            {formatNumber(transaction.amount, 6)}
+                            {formatNumber(pricing.amount, 6)}
                         </Text>
                     </View>
                 </View>
@@ -82,7 +91,7 @@ const TransactionItem = React.memo(function TransactionItem({ transaction, sym, 
                             {isBuy ? t('coin.costInclFee', 'Cost') : t('coin.received', 'Received')}
                         </Text>
                         <Text style={[styles.txValue, { color: colors.text }]}>
-                            {formatMoney(normalizedQuoteAmount, currency)}
+                            {pricing.quoteAmount > 0 ? formatMoney(normalizedQuoteAmount, displayCurrency) : '—'}
                         </Text>
                     </View>
                     <View style={{ flex: 1, alignItems: 'flex-end' }}>
@@ -90,7 +99,7 @@ const TransactionItem = React.memo(function TransactionItem({ transaction, sym, 
                             {t('coin.currentWorth', 'Current Worth')}
                         </Text>
                         <Text style={[styles.txValue, { color: colors.text }]}>
-                            {formatMoney(transaction.amount * currentPrice, currency)}
+                            {formatMoney(pricing.amount * currentPrice, currency)}
                         </Text>
                     </View>
                 </View>
@@ -99,8 +108,10 @@ const TransactionItem = React.memo(function TransactionItem({ transaction, sym, 
                     <Text style={[styles.txLabel, { color: colors.textSecondary, marginBottom: 0 }]}>
                         {t('coin.delta', 'Return')}
                     </Text>
-                    <Text style={{ color: isPositive ? colors.success : colors.error, fontWeight: '700', fontSize: 13 }}>
-                        {isPositive ? '+' : ''}{deltaPct.toFixed(2)}% ({isPositive ? '+' : ''}{formatMoney(deltaVal, currency)})
+                    <Text style={{ color: canCalculateReturn ? (isPositive ? colors.success : colors.error) : colors.textSecondary, fontWeight: '700', fontSize: 13 }}>
+                        {canCalculateReturn
+                            ? `${isPositive ? '+' : ''}${deltaPct.toFixed(2)}% (${isPositive ? '+' : ''}${formatMoney(deltaVal, currency)})`
+                            : '—'}
                     </Text>
                 </View>
             </View>
@@ -126,6 +137,7 @@ export default function CoinScreen() {
     const [chartError, setChartError] = useState('');
     const [deferredReady, setDeferredReady] = useState(false);
     const [fxRates, setFxRates] = useState({});
+    const [historicalFxRates, setHistoricalFxRates] = useState({});
     const [isBreakdownVisible, setIsBreakdownVisible] = useState(false);
     const coinRangeCacheRef = useRef(new Map());
     const masterCandlesRef = useRef(new Map());
@@ -268,9 +280,20 @@ export default function CoinScreen() {
                     .filter(Boolean)
             )];
             if (!quoteCurrencies.length) return;
-            const rates = await fetchFxRates(quoteCurrencies, currency);
-            if (active) {
-                setFxRates(rates);
+            try {
+                const [rates, historicalRates] = await Promise.all([
+                    fetchFxRates(quoteCurrencies, currency),
+                    fetchHistoricalFxRates(txs, currency),
+                ]);
+                if (active) {
+                    setFxRates(rates);
+                    setHistoricalFxRates(historicalRates);
+                }
+            } catch (_e) {
+                if (active) {
+                    setFxRates({});
+                    setHistoricalFxRates({});
+                }
             }
         })();
         return () => {
@@ -294,8 +317,9 @@ export default function CoinScreen() {
         return computeCoinTransactionStats(txs, coin?.price || 0, coin?.quantity || 0, {
             targetCurrency: currency,
             fxRates,
+            fxRatesByTransactionId: historicalFxRates,
         });
-    }, [currency, fxRates, txs, coin]);
+    }, [currency, fxRates, historicalFxRates, txs, coin]);
 
     const unrealizedGains = useMemo(() => {
         const marketVal = (coin?.price || 0) * (coin?.quantity || 0);
@@ -350,10 +374,11 @@ export default function CoinScreen() {
                 onShowOptions={showTransactionOptions}
                 colors={colors}
                 fxRates={fxRates}
+                historicalFxRate={historicalFxRates[transaction.id]}
                 t={t}
             />
         ));
-    }, [txs, sym, currency, coin?.price, showTransactionOptions, deferredReady, activeTab, colors, fxRates, t]);
+    }, [txs, sym, currency, coin?.price, showTransactionOptions, deferredReady, activeTab, colors, fxRates, historicalFxRates, t]);
 
     return (
         <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]}>

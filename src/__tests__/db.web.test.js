@@ -29,6 +29,23 @@ describe('db.web holdings sync invariants', () => {
         expect(holdings.BTC).toBe(1.5);
     });
 
+    it('stores a calculated quote amount when only a unit price is supplied', async () => {
+        await insertTransactions([
+            {
+                dateISO: '2024-04-29T16:12:09.000Z',
+                way: 'BUY',
+                symbol: 'BTC',
+                amount: 0.5,
+                price: 60000,
+                quoteCurrency: 'USDC',
+            },
+        ]);
+
+        const [transaction] = await getAllTransactions();
+        expect(transaction.quote_amount).toBe(30000);
+        expect(transaction.quote_currency).toBe('USDC');
+    });
+
     it('keeps holdings in sync when updating symbol on an existing transaction', async () => {
         await insertTransactions([
             { dateISO: '2024-01-01T00:00:00.000Z', way: 'BUY', symbol: 'BTC', amount: 1, quoteAmount: 30000, quoteCurrency: 'EUR' },

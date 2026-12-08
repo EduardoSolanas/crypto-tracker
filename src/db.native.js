@@ -1,6 +1,7 @@
 // src/db.native.js
 import * as SQLite from 'expo-sqlite';
 import { computeHoldingsFromTxns } from './csv';
+import { resolveTransactionPricing } from './utils/transactionPricing';
 
 let dbPromise;
 const debugLog = (...args) => {
@@ -8,6 +9,15 @@ const debugLog = (...args) => {
         console.log(...args);
     }
 };
+
+function normalizeStoredTransaction(row) {
+    if (!row) return row;
+    const pricing = resolveTransactionPricing(row);
+    return {
+        ...row,
+        quote_amount: pricing.quoteAmount,
+    };
+}
 
 /**
  * Open (or reuse) the SQLite database.
@@ -164,12 +174,14 @@ export async function deleteTransaction(id) {
 
 export async function getTransactionById(id) {
     const db = await getDb();
-    return db.getFirstAsync(`SELECT * FROM transactions WHERE id = ?`, [id]);
+    const row = await db.getFirstAsync(`SELECT * FROM transactions WHERE id = ?`, [id]);
+    return normalizeStoredTransaction(row);
 }
 
 export async function updateTransaction(id, t) {
     debugLog('[DB][native] updateTransaction:', id);
     const db = await getDb();
+    const pricing = resolveTransactionPricing(t);
     await db.execAsync('BEGIN;');
     try {
         await db.runAsync(
@@ -183,7 +195,7 @@ export async function updateTransaction(id, t) {
             t.way,
             t.symbol,
             t.amount,
-            t.quoteAmount ?? 0,
+            pricing.quoteAmount,
             t.quoteCurrency ?? null,
             id
         ]
@@ -199,7 +211,7 @@ export async function updateTransaction(id, t) {
 
 export async function listTransactionsBySymbol(symbol) {
     const db = await getDb();
-    return db.getAllAsync(
+    const rows = await db.getAllAsync(
         `
             SELECT *
             FROM transactions
@@ -208,17 +220,19 @@ export async function listTransactionsBySymbol(symbol) {
         `,
         [symbol]
     );
+    return rows.map(normalizeStoredTransaction);
 }
 
 export async function getAllTransactions() {
     const db = await getDb();
-    return db.getAllAsync(
+    const rows = await db.getAllAsync(
         `
             SELECT *
             FROM transactions
             ORDER BY date_iso ASC
         `
     );
+    return rows.map(normalizeStoredTransaction);
 }
 
 /* ---------------- HOLDINGS ---------------- */
@@ -323,6 +337,7 @@ export async function syncAllHoldingsFromTransactions() {
 
 async function insertTransactionRows(db, txns) {
     for (const t of txns) {
+        const pricing = resolveTransactionPricing(t);
         await db.runAsync(
             `
                 INSERT INTO transactions(
@@ -340,7 +355,7 @@ async function insertTransactionRows(db, txns) {
                 t.way,
                 t.symbol,
                 t.amount,
-                t.quoteAmount ?? 0,
+                pricing.quoteAmount,
                 t.quoteCurrency ?? null,
             ]
         );
