@@ -1,11 +1,13 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { ArrowLeft, Check, Sparkles } from 'lucide-react-native';
+import { ArrowLeft, Check, ChevronDown, Sparkles } from 'lucide-react-native';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
     ActivityIndicator,
     Alert,
+    FlatList,
     KeyboardAvoidingView,
+    Modal,
     Platform,
     ScrollView,
     StyleSheet,
@@ -16,6 +18,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { getMeta, getTransactionById, initDb, insertTransactions, updateTransaction } from '../src/db';
+import { getQuoteCurrencyOptions } from '../src/utils/currencies';
 import { formatMoney, formatNumber } from '../src/utils/format';
 import { useTheme } from '../src/utils/theme';
 
@@ -51,9 +54,19 @@ function getFormattedDate(offsetDays = 0) {
     return d.toISOString().split('T')[0];
 }
 
+// Price per coin is capped at 2 decimal places.
+function capDecimalPlaces(value, places = 2) {
+    const text = String(value ?? '');
+    const dotIndex = text.indexOf('.');
+    if (dotIndex === -1) return text;
+    const integerPart = text.slice(0, dotIndex);
+    const decimalPart = text.slice(dotIndex + 1).replace(/\D/g, '').slice(0, places);
+    return decimalPart ? `${integerPart}.${decimalPart}` : `${integerPart}.`;
+}
+
 export default function AddTransactionScreen() {
     const params = useLocalSearchParams();
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const { colors } = useTheme();
     const [loading, setLoading] = useState(false);
     const txId = params.id;
@@ -67,6 +80,8 @@ export default function AddTransactionScreen() {
     const [notes, setNotes] = useState('');
     const [date, setDate] = useState(getFormattedDate(0));
     const [currency, setCurrency] = useState('EUR');
+    const [isCurrencyModalVisible, setIsCurrencyModalVisible] = useState(false);
+    const [currencySearch, setCurrencySearch] = useState('');
 
     useEffect(() => {
         let isMounted = true;
@@ -74,7 +89,7 @@ export default function AddTransactionScreen() {
             await initDb();
             const c = await getMeta('currency');
             if (!isMounted) return;
-            if (c) setCurrency(c);
+            if (c) setCurrency(String(c).toUpperCase());
 
             if (txId) {
                 const tx = await getTransactionById(txId);
@@ -84,14 +99,41 @@ export default function AddTransactionScreen() {
                     setType(tx.way || 'BUY');
                     setAmount(String(tx.amount || ''));
                     const unitPrice = tx.amount > 0 ? (tx.quote_amount / tx.amount) : 0;
-                    setPrice(unitPrice ? String(unitPrice) : '');
+                    setPrice(unitPrice ? capDecimalPlaces(String(unitPrice)) : '');
                     setDate(tx.date_iso ? tx.date_iso.split('T')[0] : getFormattedDate(0));
-                    setCurrency(tx.quote_currency || c || 'EUR');
+                    setCurrency(String(tx.quote_currency || c || 'EUR').toUpperCase());
                 }
             }
         })();
         return () => { isMounted = false; };
     }, [txId]);
+
+    const currencyLocale = i18n?.resolvedLanguage || i18n?.language || 'en';
+    const currencyOptions = useMemo(() => {
+        const options = getQuoteCurrencyOptions(currencyLocale);
+        // Keep the existing quote currency selectable even if it is not a
+        // fiat/stablecoin option (e.g. trades quoted in BTC or ETH).
+        if (currency && !options.some((option) => option.code === currency)) {
+            return [{ code: currency, name: currency }, ...options];
+        }
+        return options;
+    }, [currencyLocale, currency]);
+
+    const filteredCurrencyOptions = useMemo(() => {
+        const query = currencySearch.trim().toLowerCase();
+        if (!query) return currencyOptions;
+        return currencyOptions.filter((option) =>
+            option.code.toLowerCase().includes(query) || option.name.toLowerCase().includes(query)
+        );
+    }, [currencyOptions, currencySearch]);
+
+    const selectedCurrencyOption = currencyOptions.find((option) => option.code === currency);
+
+    const handleSelectCurrency = (code) => {
+        setCurrency(code);
+        setIsCurrencyModalVisible(false);
+        setCurrencySearch('');
+    };
 
     const isBuyGroup = type === 'BUY' || type === 'DEPOSIT' || type === 'RECEIVE';
 
@@ -148,7 +190,7 @@ export default function AddTransactionScreen() {
                 symbol: symbol.trim().toUpperCase(),
                 way: type,
                 amount: qty,
-                quoteCurrency: currency,
+                quoteCurrency: currency.toUpperCase(),
                 quoteAmount: rawQuote,
                 fees: feeNum,
                 notes: notes.trim() || t('addTransaction.manualEntry', 'Manual entry')
@@ -251,6 +293,42 @@ export default function AddTransactionScreen() {
                         />
                     </View>
 
+                    {/* Currency (quote currency this price is paid in) */}
+                    <View style={styles.inputGroup}>
+                        <Text style={[styles.label, { color: colors.textSecondary }]}>
+                            {t('addTransaction.currencyLabel', 'Currency')}
+                        </Text>
+                        <TouchableOpacity
+                            testID="currency-selector"
+                            style={[
+                                styles.input,
+                                styles.currencyInput,
+                                {
+                                    backgroundColor: colors.surface,
+                                    borderColor: colors.borderLight,
+                                }
+                            ]}
+                            onPress={() => setIsCurrencyModalVisible(true)}
+                            accessibilityRole="button"
+                            accessibilityLabel={t('addTransaction.currencyLabel', 'Currency')}
+                        >
+                            <View>
+                                <Text style={{ color: colors.text, fontWeight: '700', fontSize: 16 }}>
+                                    {currency}
+                                </Text>
+                                {!!selectedCurrencyOption?.name && selectedCurrencyOption.name !== currency && (
+                                    <Text style={{ color: colors.textSecondary, fontSize: 12, marginTop: 2 }}>
+                                        {selectedCurrencyOption.name}
+                                    </Text>
+                                )}
+                            </View>
+                            <ChevronDown size={20} color={colors.textSecondary} />
+                        </TouchableOpacity>
+                        <Text style={[styles.currencyHint, { color: colors.textSecondary }]}>
+                            {t('addTransaction.currencyHint', 'The currency you paid or received in')}
+                        </Text>
+                    </View>
+
                     {/* Amount & Price (2 Column Row) */}
                     <View style={styles.twoColRow}>
                         <View style={[styles.inputGroup, { flex: 1, marginRight: 8 }]}>
@@ -288,7 +366,7 @@ export default function AddTransactionScreen() {
                                     }
                                 ]}
                                 value={price}
-                                onChangeText={setPrice}
+                                onChangeText={(val) => setPrice(capDecimalPlaces(val))}
                                 placeholder="0.00"
                                 placeholderTextColor={colors.textSecondary}
                                 keyboardType="decimal-pad"
@@ -452,6 +530,63 @@ export default function AddTransactionScreen() {
 
                 </ScrollView>
             </KeyboardAvoidingView>
+
+            {/* Currency Selection Modal */}
+            <Modal visible={isCurrencyModalVisible} transparent animationType="slide">
+                <View style={styles.modalOverlay}>
+                    <View style={[styles.currencyModalContent, { backgroundColor: colors.surface }]}>
+                        <Text style={[styles.modalTitle, { color: colors.text }]}>
+                            {t('settings.selectCurrency', 'Select Currency')}
+                        </Text>
+                        <TextInput
+                            testID="currency-search"
+                            value={currencySearch}
+                            onChangeText={setCurrencySearch}
+                            placeholder={t('settings.searchCurrencyPlaceholder', 'Search currency code or name')}
+                            placeholderTextColor={colors.textSecondary}
+                            style={[styles.searchInput, { color: colors.text, borderColor: colors.borderLight, backgroundColor: colors.surfaceElevated }]}
+                            autoCapitalize="none"
+                            autoCorrect={false}
+                        />
+
+                        <FlatList
+                            data={filteredCurrencyOptions}
+                            keyExtractor={(item) => item.code}
+                            keyboardShouldPersistTaps="handled"
+                            renderItem={({ item }) => (
+                                <TouchableOpacity
+                                    testID={`currency-option-${item.code}`}
+                                    style={[styles.currencyRow, { borderBottomColor: colors.borderLight }]}
+                                    onPress={() => handleSelectCurrency(item.code)}
+                                >
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={{ color: colors.text, fontWeight: '700', fontSize: 16 }}>{item.code}</Text>
+                                        {!!item.name && item.name !== item.code && (
+                                            <Text style={{ color: colors.textSecondary, marginTop: 2 }} numberOfLines={1}>{item.name}</Text>
+                                        )}
+                                    </View>
+                                    {currency === item.code && <Check color={colors.success || colors.primary} size={20} />}
+                                </TouchableOpacity>
+                            )}
+                            ListEmptyComponent={
+                                <Text style={[styles.emptyText, { color: colors.textSecondary }]}>
+                                    {t('settings.noCurrenciesFound', 'No currencies found')}
+                                </Text>
+                            }
+                        />
+
+                        <TouchableOpacity
+                            style={[styles.closeBtn, { backgroundColor: colors.surfaceElevated }]}
+                            onPress={() => {
+                                setIsCurrencyModalVisible(false);
+                                setCurrencySearch('');
+                            }}
+                        >
+                            <Text style={{ color: colors.text, fontWeight: '700' }}>{t('general.cancel', 'Cancel')}</Text>
+                        </TouchableOpacity>
+                    </View>
+                </View>
+            </Modal>
         </SafeAreaView>
     );
 }
@@ -557,6 +692,60 @@ const styles = StyleSheet.create({
     previewTotalValue: {
         fontSize: 16,
         fontWeight: '800',
+    },
+
+    currencyInput: {
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+    },
+    currencyHint: {
+        fontSize: 12,
+        marginTop: 6,
+    },
+
+    modalOverlay: {
+        flex: 1,
+        backgroundColor: 'rgba(0,0,0,0.7)',
+        justifyContent: 'center',
+        paddingHorizontal: 16,
+    },
+    currencyModalContent: {
+        width: '100%',
+        maxWidth: 500,
+        maxHeight: '85%',
+        alignSelf: 'center',
+        padding: 18,
+        borderRadius: 16,
+    },
+    modalTitle: {
+        fontSize: 18,
+        fontWeight: '700',
+        marginBottom: 12,
+    },
+    searchInput: {
+        borderWidth: 1,
+        borderRadius: 12,
+        paddingHorizontal: 14,
+        paddingVertical: 10,
+        marginBottom: 12,
+        fontSize: 15,
+    },
+    currencyRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingVertical: 12,
+        borderBottomWidth: 1,
+    },
+    emptyText: {
+        padding: 24,
+        textAlign: 'center',
+    },
+    closeBtn: {
+        marginTop: 14,
+        borderRadius: 12,
+        alignItems: 'center',
+        padding: 14,
     },
 
     saveBtn: {

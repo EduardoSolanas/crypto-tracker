@@ -110,6 +110,8 @@
     "symbolLabel": "Coin Symbol (e.g. BTC)",
     "amountLabel": "Amount",
     "pricePerCoinLabel": "Price per Coin ({{currency}})",
+    "currencyLabel": "Currency",
+    "currencyHint": "The currency you paid or received in",
     "dateLabel": "Date (YYYY-MM-DD)",
     "feeLabel": "Fee ({{currency}})",
     "notesLabel": "Notes (optional)",

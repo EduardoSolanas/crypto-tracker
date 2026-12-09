@@ -26,7 +26,7 @@ import { computeCoinTransactionStats } from '../utils/transactionCalculations';
 import { resolveTransactionPricing } from '../utils/transactionPricing';
 import { useTheme } from '../utils/theme';
 
-export const TransactionItem = React.memo(function TransactionItem({ transaction, sym, currency, coinPrice, onShowOptions, colors, fxRates, historicalFxRate, t }) {
+export const TransactionItem = React.memo(function TransactionItem({ transaction, sym, currency, coinPrice, onShowOptions, onEdit, colors, fxRates, historicalFxRate, t }) {
     const isBuy = transaction.way === 'BUY' || transaction.way === 'DEPOSIT' || transaction.way === 'RECEIVE';
     const date = new Date(transaction.date_iso);
     const dateStr = date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
@@ -50,7 +50,12 @@ export const TransactionItem = React.memo(function TransactionItem({ transaction
     const isPositive = deltaVal >= 0;
 
     return (
-        <View style={[styles.txCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+        <TouchableOpacity
+            style={[styles.txCard, { backgroundColor: colors.surface, borderColor: colors.border }]}
+            onPress={() => onEdit?.(transaction)}
+            activeOpacity={0.7}
+            accessibilityRole="button"
+        >
             <View style={styles.txHeader}>
                 <View style={[styles.txBadge, isBuy ? { backgroundColor: colors.successBg, borderColor: colors.success } : { backgroundColor: colors.errorBg, borderColor: colors.error }]}>
                     <Text style={[styles.txBadgeText, { color: isBuy ? colors.success : colors.error }]}>
@@ -115,7 +120,7 @@ export const TransactionItem = React.memo(function TransactionItem({ transaction
                     </Text>
                 </View>
             </View>
-        </View>
+        </TouchableOpacity>
     );
 });
 
@@ -130,7 +135,7 @@ export default function CoinScreen() {
     const [txs, setTxs] = useState([]);
     const [coin, setCoin] = useState(null);
 
-    const [activeTab, setActiveTab] = useState('General');
+    const [activeTab, setActiveTab] = useState('Transactions');
     const [range, setRange] = useState('1D');
     const [chartData, setChartData] = useState([]);
     const [chartLoading, setChartLoading] = useState(false);
@@ -338,12 +343,16 @@ export default function CoinScreen() {
         }
     }, [refreshData, sym, t]);
 
+    const handleEditTransaction = useCallback((tx) => {
+        router.push({ pathname: '/add-transaction', params: { id: tx.id, symbol: sym } });
+    }, [sym]);
+
     const showTransactionOptions = useCallback((tx) => {
         Alert.alert(
             t('coin.transactionOptionsTitle', 'Transaction Options'),
             t('coin.transactionOptionsMessage', 'Select an action for this transaction:'),
             [
-                { text: t('general.edit', 'Edit'), onPress: () => router.push({ pathname: '/add-transaction', params: { id: tx.id, symbol: sym } }) },
+                { text: t('general.edit', 'Edit'), onPress: () => handleEditTransaction(tx) },
                 {
                     text: t('general.delete', 'Delete'),
                     style: 'destructive',
@@ -359,7 +368,7 @@ export default function CoinScreen() {
                 { text: t('general.cancel', 'Cancel'), style: 'cancel' }
             ]
         );
-    }, [handleDeleteTransaction, sym, t]);
+    }, [handleDeleteTransaction, handleEditTransaction, t]);
 
     const transactionList = useMemo(() => {
         if (!deferredReady && activeTab !== 'Transactions') return null;
@@ -372,13 +381,14 @@ export default function CoinScreen() {
                 currency={currency}
                 coinPrice={coin?.price}
                 onShowOptions={showTransactionOptions}
+                onEdit={handleEditTransaction}
                 colors={colors}
                 fxRates={fxRates}
                 historicalFxRate={historicalFxRates[transaction.id]}
                 t={t}
             />
         ));
-    }, [txs, sym, currency, coin?.price, showTransactionOptions, deferredReady, activeTab, colors, fxRates, historicalFxRates, t]);
+    }, [txs, sym, currency, coin?.price, showTransactionOptions, handleEditTransaction, deferredReady, activeTab, colors, fxRates, historicalFxRates, t]);
 
     return (
         <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]}>

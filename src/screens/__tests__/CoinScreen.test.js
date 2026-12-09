@@ -5,6 +5,17 @@ import CoinScreen, { TransactionItem } from '../CoinScreen';
 const mockUseLocalSearchParams = jest.fn();
 const mockFetchCandles = jest.fn();
 
+jest.mock('react-i18next', () => ({
+    useTranslation: () => ({
+        t: (key, fallback, options) => {
+            const opts = (fallback && typeof fallback === 'object') ? fallback : options;
+            if (key === 'coin.priceLabel') return `Price (${opts.sym}/${opts.currency})`;
+            if (key === 'coin.status') return `${opts.symbol} Overview`;
+            return typeof fallback === 'string' ? fallback : key;
+        },
+    }),
+}));
+
 jest.mock('expo-router', () => ({
     router: {
         push: jest.fn(),
@@ -110,6 +121,9 @@ describe('CoinScreen graph ranges', () => {
             expect(mockFetchCandles).toHaveBeenCalledWith('BTC', 'EUR', 'hour', 168, 1);
         });
 
+        // Switch from the default Transactions tab to Overview & Chart
+        fireEvent.press(getByText('Overview & Chart'));
+
         // Tapping 1W should slice instantly without firing another network request
         mockFetchCandles.mockClear();
         fireEvent.press(getByText('1W'));
@@ -152,6 +166,61 @@ describe('CoinScreen graph ranges', () => {
 
         await waitFor(() => {
             expect(getByText('0.001234')).toBeTruthy();
+        });
+    });
+
+    it('opens on the Transactions tab by default', async () => {
+        const db = require('../../db');
+        mockUseLocalSearchParams.mockReturnValue({ symbol: 'BTC' });
+        db.listTransactionsBySymbol.mockResolvedValue([{
+            id: 1,
+            date_iso: '2024-04-29T16:12:09.000Z',
+            way: 'BUY',
+            amount: 0.6426,
+            quote_amount: 40000,
+            quote_currency: 'EUR',
+        }]);
+
+        const { getByText, queryByText } = render(<CoinScreen />);
+
+        // Transactions content is visible without tapping the tab first
+        await waitFor(() => {
+            expect(getByText('New Transaction')).toBeTruthy();
+        });
+        expect(getByText('BUY')).toBeTruthy();
+        expect(getByText('0.642600')).toBeTruthy();
+
+        // Chart range pills belong to the Overview tab, which is not shown yet
+        expect(queryByText('1W')).toBeNull();
+
+        fireEvent.press(getByText('Overview & Chart'));
+        expect(getByText('1W')).toBeTruthy();
+    });
+
+    it('opens the edit screen when a transaction is tapped', async () => {
+        const { router } = require('expo-router');
+        const db = require('../../db');
+        mockUseLocalSearchParams.mockReturnValue({ symbol: 'BTC' });
+        db.listTransactionsBySymbol.mockResolvedValue([{
+            id: 7,
+            date_iso: '2024-04-29T16:12:09.000Z',
+            way: 'BUY',
+            amount: 0.6426,
+            quote_amount: 40000,
+            quote_currency: 'EUR',
+        }]);
+
+        const { getByText } = render(<CoinScreen />);
+
+        await waitFor(() => {
+            expect(getByText('BUY')).toBeTruthy();
+        });
+
+        fireEvent.press(getByText('BUY'));
+
+        expect(router.push).toHaveBeenCalledWith({
+            pathname: '/add-transaction',
+            params: { id: 7, symbol: 'BTC' },
         });
     });
 });
@@ -223,5 +292,26 @@ describe('TransactionItem pricing', () => {
         expect(getByText(/60,000/)).toBeTruthy();
         expect(getByText(/30,000/)).toBeTruthy();
         expect(getByText('—')).toBeTruthy();
+    });
+
+    it('calls onEdit when the transaction card is pressed', () => {
+        const onEdit = jest.fn();
+        const { getByText } = render(
+            <TransactionItem
+                transaction={transaction}
+                sym="BTC"
+                currency="EUR"
+                coinPrice={50000}
+                onShowOptions={jest.fn()}
+                onEdit={onEdit}
+                colors={colors}
+                fxRates={{ USDC: 0.9 }}
+                t={t}
+            />
+        );
+
+        fireEvent.press(getByText('BUY'));
+
+        expect(onEdit).toHaveBeenCalledWith(transaction);
     });
 });

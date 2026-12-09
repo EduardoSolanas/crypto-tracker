@@ -46,6 +46,17 @@ const COMMON_CURRENCY_RANK = new Map(
     COMMON_CURRENCY_CODES.map((code, index) => [code, index])
 );
 
+// Stablecoins are common quote currencies for crypto purchases (e.g. BTC paid
+// in USDC) even though they are not ISO fiat currencies.
+export const STABLECOIN_QUOTE_CURRENCIES = [
+    { code: 'USDC', name: 'USD Coin' },
+    { code: 'USDT', name: 'Tether' },
+    { code: 'DAI', name: 'Dai' },
+    { code: 'BUSD', name: 'Binance USD' },
+    { code: 'TUSD', name: 'TrueUSD' },
+    { code: 'USDP', name: 'Pax Dollar' },
+];
+
 function buildDisplayName(code, locale) {
     const fallback = currencyCodes.code(code)?.currency || code;
 
@@ -77,4 +88,22 @@ export function getCurrencyOptions(locale) {
             if (nameCompare !== 0) return nameCompare;
             return a.code.localeCompare(b.code);
         });
+}
+
+/**
+ * Currencies a transaction can be priced in: common fiat first, then
+ * stablecoins, then the remaining fiat currencies.
+ */
+export function getQuoteCurrencyOptions(locale) {
+    const fiatOptions = getCurrencyOptions(locale);
+    const lastCommonIndex = fiatOptions.reduce(
+        (last, option, index) => (COMMON_CURRENCY_RANK.has(option.code) ? index : last),
+        -1
+    );
+
+    return [
+        ...fiatOptions.slice(0, lastCommonIndex + 1),
+        ...STABLECOIN_QUOTE_CURRENCIES,
+        ...fiatOptions.slice(lastCommonIndex + 1),
+    ];
 }

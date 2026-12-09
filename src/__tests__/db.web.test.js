@@ -67,6 +67,25 @@ describe('db.web holdings sync invariants', () => {
         expect(holdings.ETH).toBe(1);
     });
 
+    it('applies all six transaction types to holdings', async () => {
+        await insertTransactions([
+            { dateISO: '2024-01-01T00:00:00.000Z', way: 'BUY', symbol: 'BTC', amount: 2, quoteAmount: 120000, quoteCurrency: 'EUR' },
+            { dateISO: '2024-01-02T00:00:00.000Z', way: 'DEPOSIT', symbol: 'BTC', amount: 1, quoteAmount: 60000, quoteCurrency: 'EUR' },
+            { dateISO: '2024-01-03T00:00:00.000Z', way: 'RECEIVE', symbol: 'BTC', amount: 0.5, quoteAmount: 30000, quoteCurrency: 'EUR' },
+            { dateISO: '2024-01-04T00:00:00.000Z', way: 'SELL', symbol: 'BTC', amount: 0.5, quoteAmount: 32000, quoteCurrency: 'EUR' },
+            { dateISO: '2024-01-05T00:00:00.000Z', way: 'WITHDRAW', symbol: 'BTC', amount: 1, quoteAmount: 60000, quoteCurrency: 'EUR' },
+            { dateISO: '2024-01-06T00:00:00.000Z', way: 'SEND', symbol: 'BTC', amount: 0.5, quoteAmount: 30000, quoteCurrency: 'EUR' },
+        ]);
+
+        // (2 + 1 + 0.5) - (0.5 + 1 + 0.5) = 1.5
+        expect((await getHoldingsMap()).BTC).toBe(1.5);
+
+        const transactions = await getAllTransactions();
+        expect(transactions.map((t) => t.way).sort()).toEqual(
+            ['BUY', 'DEPOSIT', 'RECEIVE', 'SELL', 'SEND', 'WITHDRAW']
+        );
+    });
+
     it('keeps holdings in sync after delete', async () => {
         await insertTransactions([
             { dateISO: '2024-01-01T00:00:00.000Z', way: 'BUY', symbol: 'SOL', amount: 10, quoteAmount: 1000, quoteCurrency: 'EUR' },
